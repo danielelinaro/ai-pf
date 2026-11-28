@@ -1,0 +1,35 @@
+{
+    "base_data_dir": "data/Sardinia/SM_configs_from_data/stoch_loads_no_GFM",
+    "data_dirs": ["001", "014", "016", "042", "045", "059", "249", "250"],
+    "data_file_pattern": "Sardegna_stoch_loads_no_GFM_TF_-6.0_2.0_50_training_set.h5",
+    "measure_file": "HEM.json",
+    "measure_name": "M",
+    "trial_dur": 60,
+    "scale_target": true,
+    "optimizer": {
+	"name": "AdamW",
+	"AdamW": {
+	    "lr": 2e-3,
+	    "betas": [0.9, 0.999],
+	    "eps": 1e-8,
+	    "weight_decay": 1e-3
+	}
+    },
+    "scheduler": {
+	"name": "exponential",
+	"exponential": {
+	    "decay": 20
+	}
+    },
+    "model": {
+	"num_layers": 3,
+	"kernel_size": [16, 12, 8],
+	"pool_size": 4,
+	"filters": [8, 12, 16],
+	"hidden_units": [32]
+    },
+    "batch_size": 64,
+    "n_epochs": 100,
+    "patience": 20,
+    "loss_fun": "MSE"
+}

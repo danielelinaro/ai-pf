@@ -1,0 +1,367 @@
+
+import re
+import sys
+import json
+import pickle
+import tables
+import joblib
+import logging
+import numpy as np
+from sklearn.metrics import root_mean_squared_error, mean_absolute_error, mean_absolute_percentage_error
+from scipy.stats import pearsonr
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+import torch
+from torch import nn, optim
+
+if torch.mps.is_available():
+    device = torch.device('mps')
+elif torch.cuda.is_available():
+    device = torch.device('cuda')
+else:
+    device = torch.device('cpu')
+dtype = torch.float32
+
+from prepare_data_cnn_regressor import make_dataloaders
+from cnn_regressor import DeepFilteringRegressor
+from train_cnn_regressor import train_model, load_checkpoint, MeanAbsoluteRelativeError
+
+
+def check_dir(D):
+    return (
+        re.match('^[0-9]+$', D.name) is not None and
+        any(re.match(data_file_pattern, f.name) for f in D.glob('*.h5'))
+    )
+
+
+def load_h5_file(fname, dtype=np.float32):
+    fid = tables.open_file(fname)
+    parameters = fid.root.parameters.read()
+    time = fid.root.time.read()
+    dt = time[1] - time[0]
+    var_names, X = [], []
+    for child in fid.root:
+        if child.name not in ('time', 'parameters'):
+            var_names.append(child.name)
+            x = child.read()
+            # check shape of x to make sure that we flatten appropriately
+            order = 'C' if x.shape[0] < x.shape[1] else 'F'
+            X.append(x.flatten(order))
+    fid.close()
+    idx = [var_names.index(_) for _ in sorted(var_names)]
+    var_names = [var_names[i] for i in idx]
+    X = np.vstack([X[i] for i in idx]).astype(dtype)
+    time = (np.arange(X[0].size) * dt).astype(dtype)
+    return time, X, var_names, parameters
+
+
+def load_measure(fname, meas_name='M'):
+    with open(fname) as fid:
+        D = json.load(fid)
+    try:
+        return D[meas_name]
+    except:
+        long_to_short = {'inertia': 'H', 'energy': 'E', 'momentum': 'M'}
+        key = meas_name.lower()
+        if key in long_to_short:
+            return D[long_to_short[key]]
+        raise KeyError(f"Unknown measure name '{meas_name}'")
+
+
+def make_experiment_dir(base_dir='.', suffix_len=12):
+    base_dir = Path(base_dir)
+    base_dir.mkdir(mode=0o755, exist_ok=True)
+    suffix = ''
+    A, Z = ord('A'), ord('Z')
+    a, z = ord('a'), ord('z')
+    zero, nine = ord('0'), ord('9')
+    with open('/dev/random', 'rb') as fid:
+        while True:
+            try:
+                b = ord(fid.read(1).decode('ascii'))
+                if (a <= b and b <= z) or (A <= b and b <= Z) or (zero <= b and b <= nine):
+                    suffix += chr(b)
+                    if len(suffix) == suffix_len:
+                        break
+            except:
+                pass
+    expt_dir = base_dir / suffix
+    expt_dir.mkdir(mode=0o755, exist_ok=False)
+    return expt_dir
+
+
+_NAMES = {'H': 'inertia', 'E': 'energy', 'M': 'momentum'}
+_UNITS = {'H': 's', 'E': 'MWs', 'M': 'MWs2'}
+_LATEX_UNITS = {'H': '$s$', 'E': '$MW\\cdot s$', 'M': '$MW\\cdot s^2$'}
+_COEFFS = {'H': 1, 'E': 1e-3, 'M': 1e-3}
+
+
+progname = Path(sys.argv[0]).name
+
+def usage(exit_code=None):
+    print(f'usage: {progname} [-h | --help] config_file')
+    if exit_code is not None:
+        sys.exit(exit_code)
+
+
+if __name__ == '__main__':
+
+    n_args = len(sys.argv)
+    i = 1
+    while i < n_args:
+        arg = sys.argv[i]
+        if arg in ('-h', '--help'):
+            usage(0)
+        elif arg.startswith('-'):
+            print(f"{progname}: unknown option '{arg}.'")
+            sys.exit(1)
+        else:
+            break
+        i += 1
+
+    if i == n_args:
+        print(f'{progname}: you must specify a configuration file.')
+        sys.exit(1)
+
+    config_file = Path(sys.argv[i])
+    if not config_file.exists():
+        print(f'{progname}: {config_file}: no such file.')
+        sys.exit(1)
+
+    with open(config_file) as fid:
+        config = json.load(fid)
+
+    expt_dir = make_experiment_dir('experiments_deep_filtering')
+    print(f'Will save experiment results to {expt_dir}.')
+    checkpoint_path = expt_dir / 'best_model.pt'
+    logger_path = expt_dir / 'output.log'
+    logger = logging.getLogger()
+    logging.basicConfig(filename=logger_path, level=logging.INFO)
+    logger.addHandler(logging.StreamHandler(sys.stdout))
+    with open(expt_dir / 'config.json', 'w') as fid:
+        json.dump(config, fid, indent=4)
+
+    try:
+        base_data_dir = Path(config['base_data_dir'])
+    except:
+        base_data_dir = Path('.')
+    data_file_pattern = config['data_file_pattern']
+    data_dirs = sorted([base_data_dir / d for d in config['data_dirs']])
+    n_data_dirs = len(data_dirs)
+    logger.info(f'Number of data directories: {n_data_dirs}.')
+
+    measure_name = config['measure_name']
+    measure_file = config['measure_file']
+    X, y, var_names = [], [], []
+    for D in data_dirs:
+        data_files = filter(lambda f: re.match(data_file_pattern, f.name) is not None, D.glob('*.h5'))
+        meas = load_measure(D / measure_file, measure_name)
+        for fname in data_files:
+            time, x, names, _ = load_h5_file(fname)
+            X.append(x)
+            y.append(meas)
+            var_names.append(names)
+    y = np.array(y) * _COEFFS[measure_name]
+    dt = time[1] - time[0]
+    if not all(var_names[0] == names for names in var_names):
+        print(f'{progname}: not all files contain the same variables.')
+        sys.exit(1)
+    var_names = var_names[0]
+    n_vars = len(var_names)
+
+    # data parameters
+    trial_dur = config['trial_dur']   # [s]
+    batch_size = config['batch_size']
+    scale_target = config['scale_target']
+    # optimizer parameters
+    optimizer_name = config['optimizer']['name']
+    optimizer_pars = config['optimizer'][optimizer_name]
+    # training parameters
+    n_epochs = config['n_epochs']
+    patience = config['patience'] if 'patience' in config else n_epochs * 2
+    scheduler_name = config['scheduler']['name']
+
+    n_samples_per_trial = int(np.ceil(trial_dur / dt)) + 1
+    n_trials = X[0].shape[1] // n_samples_per_trial
+    X = np.concat(
+        [x[:, :n_trials * n_samples_per_trial].reshape(n_vars, -1, n_samples_per_trial) for x in X],
+        axis=1,
+    ).transpose((1, 0, 2))
+    y = np.tile(y.reshape(-1, 1), (n_trials,)).flatten().reshape(-1, 1)
+    N, C, L = X.shape
+    logger.info(f'Number of trials: {N}')
+    logger.info(f'Number of channels: {C}')
+    logger.info(f'Sequence length: {L}')
+
+    data_loaders, scalers = make_dataloaders(
+        X,
+        y,
+        val_size=0.15,
+        test_size=0.15,
+        batch_size=batch_size,
+        scale_target=scale_target,
+        device=device,
+        dtype=dtype,
+    )
+    joblib.dump(scalers['x'], expt_dir / 'x_scaler.joblib')
+    if scale_target:
+        joblib.dump(scalers['y'], expt_dir / 'y_scaler.joblib')
+
+    model_pars = config['model']
+    model_config = dict(
+        num_channels=C,
+        input_length=L,
+        num_layers=model_pars['num_layers'],
+        kernel_size=model_pars['kernel_size'],
+        pool_size=model_pars['pool_size'],
+        filters=model_pars['filters'],
+        hidden_units=model_pars['hidden_units'],
+        device=device,
+        dtype=dtype,
+    )
+    model = DeepFilteringRegressor(**model_config)
+
+    pars = [(_[0], _[1].numel()) for _ in model.named_parameters()]
+    strlen = max(len(_[0]) for _ in pars)
+    logger.info(model)
+    logger.info('WEIGHTS')
+    logger.info('=======')
+    total = 0
+    for i, (name, num) in enumerate(pars):
+        total += num
+        logger.info('[{:2d}] {} {} {:,}'.format(i + 1, name, '.' * (5 + strlen - len(name)), num))
+    logger.info(f'Total number of parameters: {total:,}.')
+
+    if optimizer_name in ('Adam', 'AdamW'):
+        lr = optimizer_pars['lr']
+        betas = optimizer_pars['betas'] if 'betas' in optimizer_pars else [0.9, 0.999]
+        eps = optimizer_pars['eps'] if 'eps' in optimizer_pars else 1e-8
+        weight_decay = optimizer_pars['weight_decay'] if 'weight_decay' in optimizer_pars else 1e-3
+        if optimizer_name == 'Adam':
+            optimizer = optim.Adam(model.parameters(), lr, betas, eps, weight_decay)
+        else:
+            optimizer = optim.AdamW(model.parameters(), lr, betas, eps, weight_decay)
+    else:
+        print(f"{progname}: unknown optimizer '{optimizer_name}'.")
+        sys.exit(1)
+
+    if scheduler_name is not None:
+        scheduler_pars = config['scheduler'][scheduler_name]
+        if scheduler_name == 'plateau':
+            scheduler_ctor = optim.lr_scheduler.ReduceLROnPlateau
+            scheduler_kwargs = {
+                'mode': scheduler_pars['mode'] if 'mode' in scheduler_pars else 'min',
+                'factor': scheduler_pars['factor'] if 'factor' in scheduler_pars else 0.5,
+                'patience': scheduler_pars['patience'] if 'patience' in scheduler_pars else 10,
+            }
+        elif scheduler_name == 'exponential':
+            scheduler_ctor = optim.lr_scheduler.ExponentialLR
+            lr_final = lr / (scheduler_pars['decay'] if 'decay' in scheduler_pars else 20)
+            # choose gamma such that the learning rate after n_epochs is exactly lr_final
+            gamma = (lr_final / lr) ** (1 / (n_epochs - 1))
+            scheduler_kwargs = {'gamma': gamma}
+            logger.info(f'Decay parameter of exponential learning rate: {gamma:g}')
+        else:
+            print(f"{progname}: unknown scheduler '{scheduer_name}'")
+            sys.exit(1)
+        scheduler = scheduler_ctor(optimizer, **scheduler_kwargs)
+    else:
+        scheduler = None
+
+    loss_fun_name = config['loss_fun'].lower()
+    if loss_fun_name == 'meanabsoluterelativeerror':
+        loss_fun = MeanAbsoluteRelativeError()
+    elif loss_fun_name == 'mse':
+        loss_fun = nn.MSELoss()
+    elif loss_fun_name in ('mae', 'l1'):
+        loss_fun = nn.L1Loss()
+    else:
+        print("{}: unknown loss function '{}'.".format(progname, config['loss_fun']))
+        sys.exit(1)
+
+    result = train_model(
+        model,
+        data_loaders['train'],
+        data_loaders['val'],
+        checkpoint_path=checkpoint_path,
+        loss_fn=loss_fun,
+        epochs=n_epochs,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        patience=patience,
+        model_config=model_config,
+        device=device,
+        logger=logger,
+    )
+
+    history = result['history']
+    with open(expt_dir / 'history.pkl', 'wb') as fid:
+        pickle.dump(history, fid)
+    epoch = np.array([_['epoch'] for _ in history])
+    val_loss = np.array([_['val_loss'] for _ in history])
+    train_loss = np.array([_['train_loss'] for _ in history])
+    learning_rate = np.array([_['lr'] for _ in history])
+
+    fig, ax = plt.subplots(2, 1, figsize=(4, 4), sharex=True, layout='constrained')
+    ax[0].plot(epoch[1:], train_loss[1:], 'k', lw=1, label='Train')
+    ax[0].plot(epoch, val_loss, 'tab:red', lw=1, label='Validation')
+    ax[0].set_ylabel('Loss')
+    ax[0].legend(loc='upper right', frameon=False, fontsize=8)
+    ax[0].set_yscale('log')
+    ax[1].plot(epoch, learning_rate, 'k', lw=1)
+    ax[1].set_xlabel('Epoch')
+    ax[1].set_ylabel('Learning rate')
+    sns.despine()
+    plt.savefig(expt_dir / 'history.pdf')
+
+    # Reload the best model, i.e., the one with the lowest validation loss.
+    # This call here is not strictly necessary, since `train_model` loads
+    # the state dictionary of the best checkpoint at the end of the training procedure.
+    best_model, ckpt = load_checkpoint(checkpoint_path, device=device)
+
+    tensor_to_numpy = lambda t: t.cpu().numpy().squeeze()
+    L = []
+    y_test, y_test_pred = [], []
+    with torch.no_grad():
+        for (x, y_true) in data_loaders['test']:
+            y_pred = best_model(x)
+            L.append(loss_fun(y_true, y_pred).item())
+            y_test.append(tensor_to_numpy(y_true))
+            y_test_pred.append(tensor_to_numpy(y_pred))
+    loss = np.mean(L)
+    logger.info(f'Test set loss: {loss:g}')
+
+    y_test = np.concat(y_test).reshape(-1, 1)
+    y_test_pred = np.concat(y_test_pred).reshape(-1, 1)
+    if 'y' in scalers:
+        y_test = scalers['y'].inverse_transform(y_test)
+        y_test_pred = scalers['y'].inverse_transform(y_test_pred)
+    y_test =  y_test.squeeze() / _COEFFS[measure_name]
+    y_test_pred =  y_test_pred.squeeze() / _COEFFS[measure_name]
+
+    RMSE = root_mean_squared_error(y_test, y_test_pred)
+    MAE = mean_absolute_error(y_test, y_test_pred)
+    MAPE = mean_absolute_percentage_error(y_test, y_test_pred)
+    R2 = pearsonr(y_test, y_test_pred).statistic
+    logger.info('RMSE ... {:6.3f} {}'.format(RMSE, _UNITS[measure_name]))
+    logger.info('MAE .... {:6.3f} {}'.format(MAE, _UNITS[measure_name]))
+    logger.info('MAPE ... {:6.3f}%'.format(MAPE * 100))
+    logger.info('R2 ..... {:6.3f}'.format(R2))
+
+    lim = np.array([min(y_test.min(), y_test_pred.min()), min(y_test.max(), y_test_pred.max())])
+    dy = lim[1] - lim[0]
+    lim += np.array([-1, 1]) * dy * 0.05
+    fig, ax = plt.subplots(1, 1, figsize=(3, 2.5), layout='constrained')
+    ax.plot(lim, lim, color='tab:red', lw=2)
+    ax.scatter(y_test, y_test_pred, c='k', s=5)
+    ax.set_xlim(lim)
+    ax.set_ylim(lim)
+    ax.set_xlabel(r'{} [{}]'.format(_NAMES[measure_name].capitalize(), _LATEX_UNITS[measure_name]))
+    ax.set_ylabel(r'Predicted {} [{}]'.format(_NAMES[measure_name], _LATEX_UNITS[measure_name]))
+    ax.grid(which='major', axis='both', ls=':', lw=0.5, color=[.6,.6,.6])
+    sns.despine()
+    plt.savefig(expt_dir / 'predictions.pdf')
+
