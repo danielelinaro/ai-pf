@@ -36,20 +36,46 @@ def check_dir(D):
     )
 
 
-def load_h5_file(fname, dtype=np.float32):
-    fid = tables.open_file(fname)
+def load_h5_file(
+        fname,
+        stop_time=None,
+        var_name_pattern=None,
+        max_n_vars=None,
+        dtype=np.float32,
+):
+    if var_name_pattern is None:
+        var_name_pattern = '^[A-Za-z0-9_]*$'
+    if max_n_vars is not None and max_n_vars <= 0:
+        raise ValueError('max_n_vars must be > 0')
+    fid = tables.open_file(fname, 'r')
     parameters = fid.root.parameters.read()
     time = fid.root.time.read()
     dt = time[1] - time[0]
+    if stop_time is not None:
+        # how many blocks to load
+        start = 0
+        stop = int(np.ceil(stop_time / time[-1]))
+        # max number of samples
+        n_samples = int(np.ceil(stop_time / dt)) + 1
+    else:
+        start = stop = n_samples = None
     var_names, X = [], []
     for child in fid.root:
-        if child.name not in ('time', 'parameters'):
+        if (child.name not in ('time', 'parameters') and
+            re.match(var_name_pattern, child.name) is not None):
             var_names.append(child.name)
-            x = child.read()
+            x = child.read(start, stop)
             # check shape of x to make sure that we flatten appropriately
             order = 'C' if x.shape[0] < x.shape[1] else 'F'
-            X.append(x.flatten(order))
+            if n_samples is not None:
+                X.append(x.flatten(order)[:n_samples])
+            else:
+                X.append(x.flatten(order))
+            if max_n_vars is not None and len(X) == max_n_vars:
+                break
     fid.close()
+    if len(X) == 0:
+        raise Exception(f"No variable matches pattern '{var_name_pattern}'")
     idx = [var_names.index(_) for _ in sorted(var_names)]
     var_names = [var_names[i] for i in idx]
     X = np.vstack([X[i] for i in idx]).astype(dtype)
@@ -101,19 +127,32 @@ _COEFFS = {'H': 1, 'E': 1e-3, 'M': 1e-3}
 progname = Path(sys.argv[0]).name
 
 def usage(exit_code=None):
-    print(f'usage: {progname} [-h | --help] config_file')
+    print(f'usage: {progname} [-h | --help] [--max-cores <value>] [-o | --outdir <dir>] config_file')
     if exit_code is not None:
         sys.exit(exit_code)
 
 
 if __name__ == '__main__':
 
+    # default values
+    max_cores = None
+    out_dir = 'experiments/deep_filtering'
+     
     n_args = len(sys.argv)
     i = 1
     while i < n_args:
         arg = sys.argv[i]
         if arg in ('-h', '--help'):
             usage(0)
+        elif arg in ('-o', '--outdir'):
+            i += 1
+            out_dir = sys.argv[i]
+        elif arg == "--max-cores":
+            i += 1
+            max_cores = int(sys.argv[i])
+            if max_cores <= 0:
+                print(f'{progname}: max number of cores must be > 0.')
+                sys.exit(1)
         elif arg.startswith('-'):
             print(f"{progname}: unknown option '{arg}.'")
             sys.exit(1)
@@ -133,13 +172,16 @@ if __name__ == '__main__':
     with open(config_file) as fid:
         config = json.load(fid)
 
-    expt_dir = make_experiment_dir('experiments/deep_filtering')
+    expt_dir = make_experiment_dir(out_dir)
     print(f'Will save experiment results to {expt_dir}.')
     checkpoint_path = expt_dir / 'best_model.pt'
     logger_path = expt_dir / 'output.log'
     logger = logging.getLogger()
     logging.basicConfig(filename=logger_path, level=logging.INFO)
     logger.addHandler(logging.StreamHandler(sys.stdout))
+    if max_cores is not None:
+        torch.set_num_threads(max_cores)
+        logger.info(f'Maximum number of cores set to {max_cores}.')
 
     try:
         base_data_dir = Path(config['base_data_dir'])
@@ -150,6 +192,11 @@ if __name__ == '__main__':
     n_data_dirs = len(data_dirs)
     logger.info(f'Number of data directories: {n_data_dirs}.')
 
+    trial_dur = config['trial_dur']   # [s]
+    if 'max_n_trials_per_file' in config:
+        stop_time = config['max_n_trials_per_file'] * trial_dur
+    else:
+        stop_time = None
     measure_name = config['measure_name']
     measure_file = config['measure_file']
     X, y, var_names = [], [], []
@@ -157,7 +204,12 @@ if __name__ == '__main__':
         data_files = filter(lambda f: re.match(data_file_pattern, f.name) is not None, D.glob('*.h5'))
         meas = load_measure(D / measure_file, measure_name)
         for fname in data_files:
-            time, x, names, _ = load_h5_file(fname)
+            time, x, names, _ = load_h5_file(
+                fname,
+                stop_time=stop_time,
+                var_name_pattern=config['var_name_pattern'] if 'var_name_pattern' in config else None,
+                max_n_vars=config['max_n_vars'] if 'max_n_vars' in config else None,
+            )
             X.append(x)
             y.append(meas)
             var_names.append(names)
@@ -170,7 +222,6 @@ if __name__ == '__main__':
     n_vars = len(var_names)
 
     # data parameters
-    trial_dur = config['trial_dur']   # [s]
     batch_size = config['batch_size']
     scale_target = config['scale_target']
     # optimizer parameters
