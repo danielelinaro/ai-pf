@@ -29,22 +29,27 @@ import deep_filtering
 from deep_filtering import *
 
 
-def check_dir(D):
-    return (
-        re.match('^[0-9]+$', D.name) is not None and
-        any(re.match(data_file_pattern, f.name) for f in D.glob('*.h5'))
-    )
+__all__ = ['load_h5_file', 'load_measure', 'load_data', 'reshape_data']
+
+
+_NAMES = {'H': 'inertia', 'E': 'energy', 'M': 'momentum'}
+_UNITS = {'H': 's', 'E': 'MWs', 'M': 'MWs2'}
+_LATEX_UNITS = {'H': '$s$', 'E': '$MW\\cdot s$', 'M': '$MW\\cdot s^2$'}
+_COEFFS = {'H': 1, 'E': 1e-3, 'M': 1e-3}
 
 
 def load_h5_file(
         fname,
         stop_time=None,
-        var_name_pattern=None,
+        var_name_patterns=None,
+        var_name_skip_patterns=None,
         max_n_vars=None,
         dtype=np.float32,
 ):
-    if var_name_pattern is None:
-        var_name_pattern = '^[A-Za-z0-9_]*$'
+    if var_name_patterns is None:
+        var_name_patterns = ['^[A-Za-z0-9_]*$']
+    if var_name_skip_patterns is None:
+        var_name_skip_patterns = []
     if max_n_vars is not None and max_n_vars <= 0:
         raise ValueError('max_n_vars must be > 0')
     fid = tables.open_file(fname, 'r')
@@ -62,7 +67,9 @@ def load_h5_file(
     var_names, X = [], []
     for child in fid.root:
         if (child.name not in ('time', 'parameters') and
-            re.match(var_name_pattern, child.name) is not None):
+            any(re.match(pattern, child.name) is not None for pattern in var_name_patterns) and
+            all(re.search(pattern, child.name) is None for pattern in var_name_skip_patterns)):
+            print(child.name)
             var_names.append(child.name)
             x = child.read(start, stop)
             # check shape of x to make sure that we flatten appropriately
@@ -96,6 +103,56 @@ def load_measure(fname, meas_name='M'):
         raise KeyError(f"Unknown measure name '{meas_name}'")
 
 
+def load_data(
+        data_dirs,
+        data_file_patterns,
+        measure_file='HEM.json',
+        measure_name='M',
+        stop_time=None,
+        var_name_patterns=None,
+        var_name_skip_patterns=None,
+        max_n_vars=None,
+):      
+    X, y, var_names = [], [], []
+    for D in data_dirs:
+        data_files = filter(
+            lambda f: any(re.match(pattern, f.name) is not None for pattern in data_file_patterns),
+            D.glob('*.h5'),
+        )
+        meas = load_measure(D / measure_file, measure_name)
+        for fname in data_files:
+            print(fname)
+            time, x, names, _ = load_h5_file(
+                fname,
+                stop_time,
+                var_name_patterns,
+                var_name_skip_patterns,
+                max_n_vars,
+            )
+            X.append(x)
+            y.append(meas)
+            var_names.append(names)
+    y = np.array(y) * _COEFFS[measure_name]
+    dt = time[1] - time[0]
+    if not all(var_names[0] == names for names in var_names):
+        print(f'{progname}: not all files contain the same variables.')
+        sys.exit(1)
+    var_names = var_names[0]
+    return X, y, var_names, dt
+
+
+def reshape_data(X, y, trial_dur, dt):
+    n_samples_per_trial = int(np.ceil(trial_dur / dt)) + 1
+    n_vars, n_samples = X[0].shape
+    n_trials = n_samples // n_samples_per_trial
+    X = np.concat(
+        [x[:, :n_trials * n_samples_per_trial].reshape(n_vars, -1, n_samples_per_trial) for x in X],
+        axis=1,
+    ).transpose((1, 0, 2))
+    y = np.tile(y.reshape(-1, 1), (n_trials,)).flatten().reshape(-1, 1)
+    return X, y
+
+
 def make_experiment_dir(base_dir='.', suffix_len=12):
     base_dir = Path(base_dir)
     base_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -116,12 +173,6 @@ def make_experiment_dir(base_dir='.', suffix_len=12):
     expt_dir = base_dir / suffix
     expt_dir.mkdir(mode=0o755, exist_ok=False)
     return expt_dir
-
-
-_NAMES = {'H': 'inertia', 'E': 'energy', 'M': 'momentum'}
-_UNITS = {'H': 's', 'E': 'MWs', 'M': 'MWs2'}
-_LATEX_UNITS = {'H': '$s$', 'E': '$MW\\cdot s$', 'M': '$MW\\cdot s^2$'}
-_COEFFS = {'H': 1, 'E': 1e-3, 'M': 1e-3}
 
 
 progname = Path(sys.argv[0]).name
@@ -187,7 +238,7 @@ if __name__ == '__main__':
         base_data_dir = Path(config['base_data_dir'])
     except:
         base_data_dir = Path('.')
-    data_file_pattern = config['data_file_pattern']
+    data_file_patterns = config['data_file_patterns']
     data_dirs = sorted([base_data_dir / d for d in config['data_dirs']])
     n_data_dirs = len(data_dirs)
     logger.info(f'Number of data directories: {n_data_dirs}.')
@@ -199,51 +250,27 @@ if __name__ == '__main__':
         stop_time = None
     measure_name = config['measure_name']
     measure_file = config['measure_file']
-    X, y, var_names = [], [], []
-    for D in data_dirs:
-        data_files = filter(lambda f: re.match(data_file_pattern, f.name) is not None, D.glob('*.h5'))
-        meas = load_measure(D / measure_file, measure_name)
-        for fname in data_files:
-            time, x, names, _ = load_h5_file(
-                fname,
-                stop_time=stop_time,
-                var_name_pattern=config['var_name_pattern'] if 'var_name_pattern' in config else None,
-                max_n_vars=config['max_n_vars'] if 'max_n_vars' in config else None,
-            )
-            X.append(x)
-            y.append(meas)
-            var_names.append(names)
-    y = np.array(y) * _COEFFS[measure_name]
-    dt = time[1] - time[0]
-    if not all(var_names[0] == names for names in var_names):
-        print(f'{progname}: not all files contain the same variables.')
-        sys.exit(1)
-    var_names = var_names[0]
-    n_vars = len(var_names)
 
-    # data parameters
-    batch_size = config['batch_size']
-    scale_target = config['scale_target']
-    # optimizer parameters
-    optimizer_name = config['optimizer']['name']
-    optimizer_pars = config['optimizer'][optimizer_name]
-    # training parameters
-    n_epochs = config['n_epochs']
-    patience = config['patience'] if 'patience' in config else n_epochs * 2
-    scheduler_name = config['scheduler']['name']
+    X, y, var_names, dt = load_data(
+        data_dirs,
+        data_file_patterns,
+        measure_file,
+        measure_name,
+        stop_time,
+        var_name_patterns=config['var_name_patterns'] if 'var_name_patterns' in config else None,
+        var_name_skip_patterns=config['var_name_skip_patterns'] if 'var_name_skip_patterns' in config else None,
+        max_n_vars=config['max_n_vars'] if 'max_n_vars' in config else None,
+    )
 
-    n_samples_per_trial = int(np.ceil(trial_dur / dt)) + 1
-    n_trials = X[0].shape[1] // n_samples_per_trial
-    X = np.concat(
-        [x[:, :n_trials * n_samples_per_trial].reshape(n_vars, -1, n_samples_per_trial) for x in X],
-        axis=1,
-    ).transpose((1, 0, 2))
-    y = np.tile(y.reshape(-1, 1), (n_trials,)).flatten().reshape(-1, 1)
+    X, y = reshape_data(X, y, trial_dur, dt)
     N, C, L = X.shape
     logger.info(f'Number of trials: {N}')
     logger.info(f'Number of channels: {C}')
     logger.info(f'Sequence length: {L}')
 
+    # data parameters
+    batch_size = config['batch_size']
+    scale_target = config['scale_target']
     data_loaders, scalers = make_dataloaders(
         X,
         y,
@@ -294,6 +321,9 @@ if __name__ == '__main__':
         logger.info('[{:2d}] {} {} {:,}'.format(i + 1, name, '.' * (5 + strlen - len(name)), num))
     logger.info(f'Total number of parameters: {total:,}.')
 
+    # optimizer parameters
+    optimizer_name = config['optimizer']['name']
+    optimizer_pars = config['optimizer'][optimizer_name]
     if optimizer_name in ('Adam', 'AdamW'):
         lr = optimizer_pars['lr']
         betas = optimizer_pars['betas'] if 'betas' in optimizer_pars else [0.9, 0.999]
@@ -307,6 +337,8 @@ if __name__ == '__main__':
         print(f"{progname}: unknown optimizer '{optimizer_name}'.")
         sys.exit(1)
 
+    scheduler_name = config['scheduler']['name']
+    n_epochs = config['n_epochs']
     if scheduler_name is not None:
         scheduler_pars = config['scheduler'][scheduler_name]
         if scheduler_name == 'plateau':
@@ -350,7 +382,7 @@ if __name__ == '__main__':
         epochs=n_epochs,
         optimizer=optimizer,
         scheduler=scheduler,
-        patience=patience,
+        patience=config['patience'] if 'patience' in config else config['n_epochs'],
         model_config=cfg,
         device=device,
         logger=logger,
