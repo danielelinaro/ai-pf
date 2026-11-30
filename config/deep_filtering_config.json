@@ -5,7 +5,7 @@
 		      "029", "030", "032", "034", "042", "045", "058", "059", "061", "063",
 		      "095", "130", "137", "143", "146", "225", "227", "236", "237", "238",
 		      "240", "242", "246", "247", "248", "249", "250", "269"],
-    "data_file_patterns": ["Sardegna_stoch_loads_no_GFM_TF_-6.0_2.0_50_training_set.h5"],
+    "data_file_patterns": ["Sardegna_stoch_loads_no_GFM_TF_-6.0_2.0_50_tau_0.02.h5"],
     "var_name_patterns": ["[A-Za-z0-9_]*ElmTerm_ur$"],
     "var_name_skip_patterns": ["ARZCDI1501", "BDNC_I1501"],
     "trial_dur": 60,

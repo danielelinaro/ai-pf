@@ -69,7 +69,6 @@ def load_h5_file(
         if (child.name not in ('time', 'parameters') and
             any(re.match(pattern, child.name) is not None for pattern in var_name_patterns) and
             all(re.search(pattern, child.name) is None for pattern in var_name_skip_patterns)):
-            print(child.name)
             var_names.append(child.name)
             x = child.read(start, stop)
             # check shape of x to make sure that we flatten appropriately
@@ -121,7 +120,6 @@ def load_data(
         )
         meas = load_measure(D / measure_file, measure_name)
         for fname in data_files:
-            print(fname)
             time, x, names, _ = load_h5_file(
                 fname,
                 stop_time,
