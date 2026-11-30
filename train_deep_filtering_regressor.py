@@ -72,7 +72,7 @@ def load_measure(fname, meas_name='M'):
 
 def make_experiment_dir(base_dir='.', suffix_len=12):
     base_dir = Path(base_dir)
-    base_dir.mkdir(mode=0o755, exist_ok=True)
+    base_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
     suffix = ''
     A, Z = ord('A'), ord('Z')
     a, z = ord('a'), ord('z')
@@ -133,7 +133,7 @@ if __name__ == '__main__':
     with open(config_file) as fid:
         config = json.load(fid)
 
-    expt_dir = make_experiment_dir('experiments_torch/deep_filtering')
+    expt_dir = make_experiment_dir('experiments/deep_filtering')
     print(f'Will save experiment results to {expt_dir}.')
     checkpoint_path = expt_dir / 'best_model.pt'
     logger_path = expt_dir / 'output.log'
