@@ -137,6 +137,7 @@ if __name__ == '__main__':
     outfile = None
     suffix = 'noisy_traces'
     tend = None
+    tau = None
     dB = 20
 
     i = 1
@@ -158,8 +159,14 @@ if __name__ == '__main__':
             i += 1
             tend = float(sys.argv[i])
             if tend <= 0:
-                print('tend must be > 0')
-                sys.exit(0)
+                print(f'{progname}: tend must be > 0')
+                sys.exit(1)
+        elif arg == '--tau':
+            i += 1
+            tau = float(sys.argv[i])
+            if tau <= 0:
+                print(f'{progname}: tau must be > 0')
+                sys.exit(1)
         elif arg in ('-f', '--force'):
             force = True
         elif arg.lower() == '--db':
@@ -305,7 +312,11 @@ if __name__ == '__main__':
         N_inputs = len(input_names)
         inputs_idx = np.array([all_input_names.index(name) for name in input_names])
         mu = np.zeros(N_inputs)
-        c, alpha = np.nan + np.zeros(N_inputs), np.nan + np.zeros(N_inputs)
+        c = np.nan + np.zeros(N_inputs)
+        if tau is None:
+            alpha = np.nan + np.zeros(N_inputs)
+        else:
+            alpha = 1 / tau + np.zeros(N_inputs)
         OU_seeds = rs.randint(0, 100000, size=N_inputs)
         for i, inp in enumerate(inputs):
             if 'mu' in inp:
@@ -314,10 +325,11 @@ if __name__ == '__main__':
                 mu[i] = inp['mean']
             if mu[i] != 0:
                 warnings.warn(f'Setting the mean of OU input #{i} to {mu[i]} (which is != 0).')
-            try:
-                alpha[i] = inp['alpha']
-            except:
-                alpha[i] = 1 / inp['tau']
+            if tau is None:
+                try:
+                    alpha[i] = inp['alpha']
+                except:
+                    alpha[i] = 1 / inp['tau']
             if 'c' in inp:
                 c[i] = inp['c']
             elif 'stddev' in inp:

@@ -20,6 +20,31 @@ datadirs=("001" "003" "004" "010" "012" "013" "014" "016" "022" "024"
 
 maxcores=10
 
+### DATASET
+tend=43200
+ncores=0
+# values of tau to test (0.005 0.01 0.02 0.05 0.1 0.2) s
+# corresponding to the following cut-off frequencies:
+# (cut-off = 1 / (2 * pi * tau))
+# (31.831 15.915 7.958 3.183 1.592 0.796) Hz
+taus=(0.01 0.05)
+for tau in ${taus[@]} ; do
+    for dir in ${datadirs[@]} ; do
+	datafile="${datadir}/${dir}/${fname}"
+	echo "Using TF's from ${datafile}..."
+	python3 filter_OU_inputs.py --suffix "tau_${tau}" --tend $tend --tau $tau \
+		--data-file $datafile $config >${datadir}/${dir}/data.log 2>&1 &
+	sleep 1
+	let ncores=ncores+1
+	if [ $ncores -ge $maxcores ] ; then
+	    ncores=0
+	    wait
+	fi
+    done
+done
+wait
+exit 0
+
 ### TRAINING SET
 trainingset=1
 tend=43200
