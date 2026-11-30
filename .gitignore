@@ -6,7 +6,7 @@ SM_with_load
 *~
 *.o
 data
-experiments
+experiments*
 *old*
 
 *.key
