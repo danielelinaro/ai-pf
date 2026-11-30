@@ -36,7 +36,7 @@
 	"hidden_units": [64]
     },
     "batch_size": 64,
-    "n_epochs": 100,
+    "n_epochs": 2,
     "patience": 20,
     "loss_fun": "MSE"
 }

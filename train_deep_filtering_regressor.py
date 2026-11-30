@@ -25,9 +25,8 @@ else:
     device = torch.device('cpu')
 dtype = torch.float32
 
-import cnn_regressor
-from prepare_data_cnn_regressor import make_dataloaders
-from train_cnn_regressor import train_model, load_checkpoint, MeanAbsoluteRelativeError
+import deep_filtering
+from deep_filtering import *
 
 
 def check_dir(D):
@@ -134,15 +133,13 @@ if __name__ == '__main__':
     with open(config_file) as fid:
         config = json.load(fid)
 
-    expt_dir = make_experiment_dir('experiments_deep_filtering')
+    expt_dir = make_experiment_dir('experiments_torch/deep_filtering')
     print(f'Will save experiment results to {expt_dir}.')
     checkpoint_path = expt_dir / 'best_model.pt'
     logger_path = expt_dir / 'output.log'
     logger = logging.getLogger()
     logging.basicConfig(filename=logger_path, level=logging.INFO)
     logger.addHandler(logging.StreamHandler(sys.stdout))
-    with open(expt_dir / 'config.json', 'w') as fid:
-        json.dump(config, fid, indent=4)
 
     try:
         base_data_dir = Path(config['base_data_dir'])
@@ -210,22 +207,30 @@ if __name__ == '__main__':
     if scale_target:
         joblib.dump(scalers['y'], expt_dir / 'y_scaler.joblib')
 
+    # default configuration: 'shallow' model from original paper
     cfg = dict(
-        cnn_regressor._PAPER_CONFIGS['shallow'],
+        deep_filtering._PAPER_CONFIGS['shallow'],
         pool_size=4,
         stride=1,
         padding=0,
     )
+    # override any parameter of default configuration with those
+    # provided in the configuration file
     cfg.update(config['model'])
-    model = cnn_regressor.DeepFilteringRegressor(
-        num_channels=C,
-        input_length=L,
-        num_outputs=1,
+    # set number of channels, input length and number of outputs
+    # last as they depend on the data
+    cfg['num_channels'] = C
+    cfg['input_length'] = L
+    cfg['num_outputs'] = y.shape[1]
+    model = DeepFilteringRegressor(
         device=device,
         dtype=dtype,
         **cfg,
     )
+    # save the configuration file
     config['model'] = cfg
+    with open(expt_dir / 'config.json', 'w') as fid:
+        json.dump(config, fid, indent=4)
 
     pars = [(_[0], _[1].numel()) for _ in model.named_parameters()]
     strlen = max(len(_[0]) for _ in pars)

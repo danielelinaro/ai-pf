@@ -23,7 +23,7 @@ __all__ = [
     "DeepFilteringRegressor",
     "MeanAbsoluteRelativeError",
     "deep_filtering_predictor",
-    "make_data_loaders",
+    "make_dataloaders",
     "train_model",
     "load_checkpoint",
 ]
