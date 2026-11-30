@@ -25,8 +25,8 @@ else:
     device = torch.device('cpu')
 dtype = torch.float32
 
+import cnn_regressor
 from prepare_data_cnn_regressor import make_dataloaders
-from cnn_regressor import DeepFilteringRegressor
 from train_cnn_regressor import train_model, load_checkpoint, MeanAbsoluteRelativeError
 
 
@@ -210,19 +210,22 @@ if __name__ == '__main__':
     if scale_target:
         joblib.dump(scalers['y'], expt_dir / 'y_scaler.joblib')
 
-    model_pars = config['model']
-    model_config = dict(
+    cfg = dict(
+        cnn_regressor._PAPER_CONFIGS['shallow'],
+        pool_size=4,
+        stride=1,
+        padding=0,
+    )
+    cfg.update(config['model'])
+    model = cnn_regressor.DeepFilteringRegressor(
         num_channels=C,
         input_length=L,
-        num_layers=model_pars['num_layers'],
-        kernel_size=model_pars['kernel_size'],
-        pool_size=model_pars['pool_size'],
-        filters=model_pars['filters'],
-        hidden_units=model_pars['hidden_units'],
+        num_outputs=1,
         device=device,
         dtype=dtype,
+        **cfg,
     )
-    model = DeepFilteringRegressor(**model_config)
+    config['model'] = cfg
 
     pars = [(_[0], _[1].numel()) for _ in model.named_parameters()]
     strlen = max(len(_[0]) for _ in pars)
@@ -292,7 +295,7 @@ if __name__ == '__main__':
         optimizer=optimizer,
         scheduler=scheduler,
         patience=patience,
-        model_config=model_config,
+        model_config=cfg,
         device=device,
         logger=logger,
     )

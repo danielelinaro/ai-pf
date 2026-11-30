@@ -1,6 +1,10 @@
 {
     "base_data_dir": "data/Sardinia/SM_configs_from_data/stoch_loads_no_GFM",
     "data_dirs": ["001", "014", "016", "042", "045", "059", "249", "250"],
+    "data_dirs_all": ["001", "003", "004", "010", "012", "013", "014", "016", "022", "024",
+		      "029", "030", "032", "034", "042", "045", "058", "059", "061", "063",
+		      "095", "130", "137", "143", "146", "225", "227", "236", "237", "238",
+		      "240", "242", "246", "247", "248", "249", "250", "269"],
     "data_file_pattern": "Sardegna_stoch_loads_no_GFM_TF_-6.0_2.0_50_training_set.h5",
     "measure_file": "HEM.json",
     "measure_name": "M",
@@ -23,10 +27,13 @@
     },
     "model": {
 	"num_layers": 3,
-	"kernel_size": [16, 12, 8],
+	"filters": [16, 32, 64],
+	"kernel_size": [16, 8, 8],
+	"stride": 1,
+	"padding": 0,
+	"dilation": [1, 4, 4],
 	"pool_size": 4,
-	"filters": [8, 12, 16],
-	"hidden_units": [32]
+	"hidden_units": [64]
     },
     "batch_size": 64,
     "n_epochs": 100,
