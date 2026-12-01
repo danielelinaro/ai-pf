@@ -12,7 +12,7 @@
     "max_n_trials_per_file": 360,
     "max_n_vars": 10,
     "measure_file": "HEM.json",
-    "measure_name": "M",
+    "measure_names": ["M"],
     "scale_target": true,
     "optimizer": {
 	"name": "AdamW",

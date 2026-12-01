@@ -84,7 +84,7 @@ def make_dataloaders(
 
     Args:
         X:            array of shape (N, M, L).
-        y:            array of shape (N,), the parameter to predict.
+        y:            array of shape (N, P), the parameter(s) to predict.
         val_size, test_size: fractions of the N trials. Set test_size=0 for no test set.
         batch_size:   batch size of all loaders.
         scale_target: also standardize y. Predictions must then be mapped back with
@@ -99,7 +99,7 @@ def make_dataloaders(
     X = np.asarray(X)
     y = np.asarray(y)
     if X.ndim != 3 or len(X) != len(y):
-        raise ValueError(f"Expected X of shape (N, M, L) and y of shape (N,), got {X.shape} and {y.shape}")
+        raise ValueError(f"Expected X of shape (N, M, L) and y of shape (N, P), got {X.shape} and {y.shape}")
 
     # 1) Split first, so the scalers never see validation/test data (no leakage).
     idx = np.arange(len(X))
@@ -119,7 +119,7 @@ def make_dataloaders(
     scale_per_dimension(x_scaler, X[idx_train], fit=True)
     scalers = {"x": x_scaler}
     if scale_target:
-        scalers["y"] = StandardScaler().fit(y[idx_train])#.reshape(-1, 1))
+        scalers["y"] = StandardScaler().fit(y[idx_train])
 
     # 3) numpy -> tensors -> TensorDataset -> DataLoader.
     loaders = {}

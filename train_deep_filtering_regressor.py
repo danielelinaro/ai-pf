@@ -7,6 +7,7 @@ import tables
 import joblib
 import logging
 import numpy as np
+import pandas as pd
 from sklearn.metrics import root_mean_squared_error, mean_absolute_error, mean_absolute_percentage_error
 from scipy.stats import pearsonr
 from pathlib import Path
@@ -89,24 +90,28 @@ def load_h5_file(
     return time, X, var_names, parameters
 
 
-def load_measure(fname, meas_name='M'):
+def load_measures(fname, meas_names=['M']):
+    long_to_short = {'inertia': 'H', 'energy': 'E', 'momentum': 'M'}
     with open(fname) as fid:
         D = json.load(fid)
-    try:
-        return D[meas_name]
-    except:
-        long_to_short = {'inertia': 'H', 'energy': 'E', 'momentum': 'M'}
-        key = meas_name.lower()
-        if key in long_to_short:
-            return D[long_to_short[key]]
-        raise KeyError(f"Unknown measure name '{meas_name}'")
+    meas = []
+    for name in meas_names:
+        try:
+            meas.append(D[name])
+        except:
+            key = name.lower()
+            if key in long_to_short:
+                meas.append(D[long_to_short[key]])
+            else:
+                raise KeyError(f"Unknown measure name '{name}'")
+    return meas
 
 
 def load_data(
         data_dirs,
         data_file_patterns,
         measure_file='HEM.json',
-        measure_name='M',
+        measure_names=['M'],
         stop_time=None,
         var_name_patterns=None,
         var_name_skip_patterns=None,
@@ -118,7 +123,7 @@ def load_data(
             lambda f: any(re.match(pattern, f.name) is not None for pattern in data_file_patterns),
             D.glob('*.h5'),
         )
-        meas = load_measure(D / measure_file, measure_name)
+        meas = load_measures(D / measure_file, measure_names)
         for fname in data_files:
             time, x, names, _ = load_h5_file(
                 fname,
@@ -130,7 +135,7 @@ def load_data(
             X.append(x)
             y.append(meas)
             var_names.append(names)
-    y = np.array(y) * _COEFFS[measure_name]
+    y = np.array(y) * np.array([_COEFFS[name] for name in measure_names])
     dt = time[1] - time[0]
     if not all(var_names[0] == names for names in var_names):
         print(f'{progname}: not all files contain the same variables.')
@@ -140,6 +145,7 @@ def load_data(
 
 
 def reshape_data(X, y, trial_dur, dt):
+    n_outputs = y.shape[1]
     n_samples_per_trial = int(np.ceil(trial_dur / dt)) + 1
     n_vars, n_samples = X[0].shape
     n_trials = n_samples // n_samples_per_trial
@@ -147,7 +153,7 @@ def reshape_data(X, y, trial_dur, dt):
         [x[:, :n_trials * n_samples_per_trial].reshape(n_vars, -1, n_samples_per_trial) for x in X],
         axis=1,
     ).transpose((1, 0, 2))
-    y = np.tile(y.reshape(-1, 1), (n_trials,)).flatten().reshape(-1, 1)
+    y = np.tile(y, (n_trials,)).flatten().reshape(-1, n_outputs)
     return X, y
 
 
@@ -246,25 +252,26 @@ if __name__ == '__main__':
         stop_time = config['max_n_trials_per_file'] * trial_dur
     else:
         stop_time = None
-    measure_name = config['measure_name']
     measure_file = config['measure_file']
+    measure_names = config['measure_names']
 
     X, y, var_names, dt = load_data(
         data_dirs,
         data_file_patterns,
         measure_file,
-        measure_name,
+        measure_names,
         stop_time,
         var_name_patterns=config['var_name_patterns'] if 'var_name_patterns' in config else None,
         var_name_skip_patterns=config['var_name_skip_patterns'] if 'var_name_skip_patterns' in config else None,
         max_n_vars=config['max_n_vars'] if 'max_n_vars' in config else None,
     )
-
     X, y = reshape_data(X, y, trial_dur, dt)
     N, C, L = X.shape
+    _, n_outputs = y.shape
     logger.info(f'Number of trials: {N}')
     logger.info(f'Number of channels: {C}')
     logger.info(f'Sequence length: {L}')
+    logger.info(f'Number of outputs: {n_outputs}')
 
     # data parameters
     batch_size = config['batch_size']
@@ -411,46 +418,56 @@ if __name__ == '__main__':
     # the state dictionary of the best checkpoint at the end of the training procedure.
     best_model, ckpt = load_checkpoint(checkpoint_path, device=device)
 
-    tensor_to_numpy = lambda t: t.cpu().numpy().squeeze()
-    L = []
+    tensor_to_numpy = lambda t: t.cpu().numpy()
+    loss = []
     y_test, y_test_pred = [], []
     with torch.no_grad():
         for (x, y_true) in data_loaders['test']:
             y_pred = best_model(x)
-            L.append(loss_fun(y_true, y_pred).item())
+            loss.append(loss_fun(y_true, y_pred).item())
             y_test.append(tensor_to_numpy(y_true))
             y_test_pred.append(tensor_to_numpy(y_pred))
-    loss = np.mean(L)
+    loss = np.mean(loss)
     logger.info(f'Test set loss: {loss:g}')
 
-    y_test = np.concat(y_test).reshape(-1, 1)
-    y_test_pred = np.concat(y_test_pred).reshape(-1, 1)
+    y_test = np.vstack(y_test)
+    y_test_pred = np.vstack(y_test_pred)
     if 'y' in scalers:
         y_test = scalers['y'].inverse_transform(y_test)
         y_test_pred = scalers['y'].inverse_transform(y_test_pred)
-    y_test =  y_test.squeeze() / _COEFFS[measure_name]
-    y_test_pred =  y_test_pred.squeeze() / _COEFFS[measure_name]
+    coeffs = np.array([_COEFFS[name] for name in measure_names])
+    y_test /= coeffs
+    y_test_pred /= coeffs
 
-    RMSE = root_mean_squared_error(y_test, y_test_pred)
-    MAE = mean_absolute_error(y_test, y_test_pred)
-    MAPE = mean_absolute_percentage_error(y_test, y_test_pred)
+    RMSE = root_mean_squared_error(y_test, y_test_pred, multioutput='raw_values')
+    MAE = mean_absolute_error(y_test, y_test_pred, multioutput='raw_values')
+    MAPE = mean_absolute_percentage_error(y_test, y_test_pred, multioutput='raw_values') * 100
     R2 = pearsonr(y_test, y_test_pred).statistic
-    logger.info('RMSE ... {:6.3f} {}'.format(RMSE, _UNITS[measure_name]))
-    logger.info('MAE .... {:6.3f} {}'.format(MAE, _UNITS[measure_name]))
-    logger.info('MAPE ... {:6.3f}%'.format(MAPE * 100))
-    logger.info('R2 ..... {:6.3f}'.format(R2))
+    df = pd.DataFrame(
+        data=dict(RMSE=RMSE, MAE=MAE, MAPE=MAPE, R2=R2),
+        index=measure_names,
+    ).T
+    with open(expt_dir / 'metrics.json', 'w') as fid:
+        fid.write(df.to_json(indent=4))
+    logger.info(str(df))
 
-    lim = np.array([min(y_test.min(), y_test_pred.min()), min(y_test.max(), y_test_pred.max())])
-    dy = lim[1] - lim[0]
-    lim += np.array([-1, 1]) * dy * 0.05
-    fig, ax = plt.subplots(1, 1, figsize=(3, 2.5), layout='constrained')
-    ax.plot(lim, lim, color='tab:red', lw=2)
-    ax.scatter(y_test, y_test_pred, c='k', s=5)
-    ax.set_xlim(lim)
-    ax.set_ylim(lim)
-    ax.set_xlabel(r'{} [{}]'.format(_NAMES[measure_name].capitalize(), _LATEX_UNITS[measure_name]))
-    ax.set_ylabel(r'Predicted {} [{}]'.format(_NAMES[measure_name], _LATEX_UNITS[measure_name]))
-    ax.grid(which='major', axis='both', ls=':', lw=0.5, color=[.6,.6,.6])
+    fig, ax = plt.subplots(1, n_outputs, figsize=(3 * n_outputs, 2.5), layout='constrained')
+    if n_outputs == 1:
+        ax = [ax]
+    for i, name in enumerate(measure_names):
+        a = ax[i]
+        lim = np.array([
+            min(y_test[:,i].min(), y_test_pred[:,i].min()),
+            min(y_test[:,i].max(), y_test_pred[:,i].max())])
+        dy = lim[1] - lim[0]
+        lim += np.array([-1, 1]) * dy * 0.05
+        a.plot(lim, lim, color='tab:red', lw=2)
+        a.scatter(y_test[:, i], y_test_pred[:, i], c='k', s=5)
+        a.set_xlim(lim)
+        a.set_ylim(lim)
+        a.set_xlabel(r'{} [{}]'.format(_NAMES[name].capitalize(), _LATEX_UNITS[name]))
+        a.set_ylabel(r'Predicted {} [{}]'.format(_NAMES[name], _LATEX_UNITS[name]))
+        a.grid(which='major', axis='both', ls=':', lw=0.5, color=[.6,.6,.6])
     sns.despine()
     plt.savefig(expt_dir / 'predictions.pdf')
 
