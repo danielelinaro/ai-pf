@@ -1,0 +1,16 @@
+font.family:  serif
+font.style:   normal
+font.weight:  normal
+font.size:    8.0
+font.serif: Times New Roman
+
+axes.linewidth: 0.75
+xtick.major.size: 2
+xtick.minor.size: 1
+xtick.major.width: 0.7
+xtick.minor.width: 0.5
+ytick.major.size: 2
+ytick.minor.size: 1
+ytick.major.width: 0.7
+ytick.minor.width: 0.5
+
