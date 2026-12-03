@@ -8,8 +8,7 @@ import joblib
 import logging
 import numpy as np
 import pandas as pd
-from sklearn.metrics import root_mean_squared_error, mean_absolute_error, mean_absolute_percentage_error
-from scipy.stats import pearsonr
+from sklearn import linear_model as LM
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -25,6 +24,7 @@ elif torch.cuda.is_available():
 else:
     device = torch.device('cpu')
 dtype = torch.float32
+real = np.float32
 
 import deep_filtering
 from deep_filtering import *
@@ -45,7 +45,7 @@ def load_h5_file(
         var_name_patterns=None,
         var_name_skip_patterns=None,
         max_n_vars=None,
-        dtype=np.float32,
+        dtype=real,
 ):
     if var_name_patterns is None:
         var_name_patterns = ['^[A-Za-z0-9_]*$']
@@ -177,6 +177,57 @@ def make_experiment_dir(base_dir='.', suffix_len=12):
     expt_dir = base_dir / suffix
     expt_dir.mkdir(mode=0o755, exist_ok=False)
     return expt_dir
+
+
+def train_predict_linear_model(dloaders, dtype=real):
+    X, Y = {}, {}
+    unique = False
+    for name, loader in dloaders.items():
+        x, y = loader.dataset.tensors
+        if unique:
+            Y[name], idx = np.unique(
+                np.asarray(y, dtype=dtype),
+                return_index=True,
+                axis=0,
+            )
+            X[name] = np.asarray(x[idx], dtype=dtype).reshape(idx.size, -1)
+        else:
+            X[name] = np.asarray(x, dtype=dtype).reshape(len(x), -1)
+            Y[name] = np.asarray(y, dtype=dtype)
+    alpha = np.logspace(-3, 3, 31)
+    best_err = 1e6
+    for a in alpha:
+        lm = LM.Ridge(a)
+        lm.fit(X['train'], Y['train'])
+        Y_val_pred = lm.predict(X['val'])
+        err = np.mean((Y['val'] - Y_val_pred) ** 2)
+        if err < best_err:
+            best_err = err
+            best_alpha = a
+            best_lm = lm
+    Y_test_pred = best_lm.predict(X['test'])
+    if Y_test_pred.ndim == 1:
+        Y_test_pred = Y_test_pred.reshape(-1, 1)
+    return Y['test'], Y_test_pred, best_lm
+
+
+def regression_metrics(y_true, y_pred, multioutput='raw_values'):
+    from sklearn.metrics import (
+        mean_squared_error,
+        root_mean_squared_error,
+        mean_absolute_error,
+        mean_absolute_percentage_error,
+        r2_score,
+    )
+    from scipy.stats import pearsonr
+    return {
+        'mse': mean_squared_error(y_true, y_pred, multioutput=multioutput),
+        'rmse': root_mean_squared_error(y_true, y_pred, multioutput=multioutput),
+        'mae': mean_absolute_error(y_true, y_pred, multioutput=multioutput),
+        'mape': mean_absolute_percentage_error(y_true, y_pred, multioutput=multioutput),
+        'R2': r2_score(y_true, y_pred, multioutput=multioutput),
+        'pearson_r': pearsonr(y_true, y_pred).statistic,
+    }
 
 
 progname = Path(sys.argv[0]).name
@@ -418,38 +469,58 @@ if __name__ == '__main__':
     # the state dictionary of the best checkpoint at the end of the training procedure.
     best_model, ckpt = load_checkpoint(checkpoint_path, device=device)
 
-    tensor_to_numpy = lambda t: t.cpu().numpy()
-    loss = []
-    y_test, y_test_pred = [], []
+    # Compute the test set loss in normalized units, for comparison with the
+    # validation set loss computed during training
+    X_test, y_test = data_loaders['test'].dataset.tensors
+    best_model.eval()
     with torch.no_grad():
-        for (x, y_true) in data_loaders['test']:
-            y_pred = best_model(x)
-            loss.append(loss_fun(y_true, y_pred).item())
-            y_test.append(tensor_to_numpy(y_true))
-            y_test_pred.append(tensor_to_numpy(y_pred))
-    loss = np.mean(loss)
+        y_test_pred = best_model(X_test)
+        loss = loss_fun(y_test, y_test_pred)
     logger.info(f'Test set loss: {loss:g}')
 
-    y_test = np.vstack(y_test)
-    y_test_pred = np.vstack(y_test_pred)
+    # Compute metrics on the test set in real units
+    y_test = np.asarray(y_test, dtype=real)
+    y_test_pred = np.asarray(y_test_pred, dtype=real)
     if 'y' in scalers:
         y_test = scalers['y'].inverse_transform(y_test)
         y_test_pred = scalers['y'].inverse_transform(y_test_pred)
     coeffs = np.array([_COEFFS[name] for name in measure_names])
     y_test /= coeffs
     y_test_pred /= coeffs
-
-    RMSE = root_mean_squared_error(y_test, y_test_pred, multioutput='raw_values')
-    MAE = mean_absolute_error(y_test, y_test_pred, multioutput='raw_values')
-    MAPE = mean_absolute_percentage_error(y_test, y_test_pred, multioutput='raw_values') * 100
-    R2 = pearsonr(y_test, y_test_pred).statistic
-    df = pd.DataFrame(
-        data=dict(RMSE=RMSE, MAE=MAE, MAPE=MAPE, R2=R2),
-        index=measure_names,
-    ).T
+    metrics = regression_metrics(y_test, y_test_pred)
+    df = pd.DataFrame(metrics, index=measure_names).T
     with open(expt_dir / 'metrics.json', 'w') as fid:
         fid.write(df.to_json(indent=4))
-    logger.info(str(df))
+
+    # Fit a linear model and compute its test set loss in normalized units
+    y_test_lm, y_test_lm_pred, lm = train_predict_linear_model(data_loaders)
+    if loss_fun_name == 'meanabsoluterelativeerror':
+        loss_lm = np.mean((y_test_lm - y_test_lm_pred).abs() / y_test_lm.abs())
+    elif loss_fun_name == 'mse':
+        loss_lm = np.mean((y_test_lm - y_test_lm_pred) ** 2)
+    elif loss_fun_name in ('mae', 'l1'):
+        loss_lm = np.mean((y_test_lm - y_test_lm_pred).abs())
+    else:
+        print("{}: unknown loss function '{}'.".format(progname, config['loss_fun']))
+        sys.exit(1)
+    logger.info(f'Test set loss of linear model: {loss_lm:g}')
+
+    # Compute metrics on the test set in real units for the linear model
+    if 'y' in scalers:
+        y_test_lm = scalers['y'].inverse_transform(y_test_lm)
+        y_test_lm_pred = scalers['y'].inverse_transform(y_test_lm_pred)
+    y_test_lm /= coeffs
+    y_test_lm_pred /= coeffs
+    assert np.allclose(np.sort(y_test_lm.squeeze()), np.sort(y_test.squeeze()))
+    metrics_lm = regression_metrics(y_test_lm, y_test_lm_pred)
+    df_lm = pd.DataFrame(metrics_lm, index=measure_names).T
+    with open(expt_dir / 'metrics_lm.json', 'w') as fid:
+        fid.write(df_lm.to_json(indent=4))
+
+    df_all = pd.concat([df, df_lm], keys=['CNN', 'LM'], names=['model', 'metric'])
+    logger.info(str(df_all))
+    with open(expt_dir / 'metrics_all.json', 'w') as fid:
+        fid.write(df_all.to_json(indent=4))
 
     fig, ax = plt.subplots(1, n_outputs, figsize=(3 * n_outputs, 2.5), layout='constrained')
     if n_outputs == 1:
