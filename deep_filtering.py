@@ -20,6 +20,7 @@ IntOrSeq = Union[int, Sequence[int]]
 
 __all__ = [
     "DepthwiseConvStack",
+    "MLP",
     "DeepFilteringRegressor",
     "MeanAbsoluteRelativeError",
     "deep_filtering_predictor",
@@ -256,6 +257,35 @@ class DepthwiseConvStack(nn.Module):
         return length
 
 
+class MLP(nn.Module):
+    """
+    A simple multi-layer perceptron to be used as a head in DeepFilteringRegressor or
+    by itself as a baseline for the performance of more complicated models.
+    """
+    def __init__(
+        self,
+        in_features: int,
+        hidden_units: Sequence[int] = (64,),
+        num_outputs: int = 1,
+        use_activation: bool = True,
+        negative_slope: float = 0.01,
+        device: str | torch.device = "cpu",
+        dtype: torch.dtype = torch.float,
+    ):
+        super().__init__()
+        layers = [nn.Flatten()]
+        for units in hidden_units:
+            layers.append(nn.Linear(in_features, units, device=device, dtype=dtype))
+            if use_activation:
+                layers.append(nn.LeakyReLU(negative_slope))
+            in_features = units
+        layers.append(nn.Linear(in_features, num_outputs, device=device, dtype=dtype))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
 class DeepFilteringRegressor(nn.Module):
     """
     DepthwiseConvStack followed by a stack of Linear layers, ending in a single
@@ -316,16 +346,15 @@ class DeepFilteringRegressor(nn.Module):
             dtype=dtype
         )
         self.flat_features = self.features.out_channels * self.features.output_length(input_length)
-
-        layers = [nn.Flatten()]
-        in_features = self.flat_features
-        for units in hidden_units:
-            layers.append(nn.Linear(in_features, units, device=device, dtype=dtype))
-            if use_activation:
-                layers.append(nn.LeakyReLU(negative_slope))
-            in_features = units
-        layers.append(nn.Linear(in_features, num_outputs, device=device, dtype=dtype))
-        self.head = nn.Sequential(*layers)
+        self.head = MLP(
+            self.flat_features,
+            hidden_units=hidden_units,
+            num_outputs=num_outputs,
+            use_activation=use_activation,
+            negative_slope=negative_slope,
+            device=device,
+            dtype=dtype,
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.head(self.features(x))

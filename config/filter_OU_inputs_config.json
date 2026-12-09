@@ -2,32 +2,32 @@
     "input_loads": [
 	{
 	    "name": "BUF_MIMC_I2201TR1",
-	    "stddev_percent": 5,
+	    "stddev_percent": 2,
 	    "tau": 20e-3
 	},
 	{
 	    "name": "BUF_MIMC_I2201TR2",
-	    "stddev_percent": 5,
+	    "stddev_percent": 2,
 	    "tau": 20e-3
 	},
 	{
 	    "name": "BUF_ALIC_I1501TR1",
-	    "stddev_percent": 5,
+	    "stddev_percent": 2,
 	    "tau": 20e-3
 	},
 	{
 	    "name": "BUF_ALIC_I1501TR2",
-	    "stddev_percent": 5,
+	    "stddev_percent": 2,
 	    "tau": 20e-3
 	},
 	{
 	    "name": "BUF_CA4CDI1501TRV",
-	    "stddev_percent": 5,
+	    "stddev_percent": 2,
 	    "tau": 20e-3
 	},
 	{
 	    "name": "BUF_SGLCDI1501TRV",
-	    "stddev_percent": 5,
+	    "stddev_percent": 2,
 	    "tau": 20e-3
 	}
     ],
