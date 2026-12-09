@@ -136,16 +136,7 @@ def load_data(
             X.append(x)
             y.append(meas)
             var_names.append(names)
-<<<<<<< Updated upstream
             cnt += 1
-        logger.info(f'Loaded data from {cnt} files in {D}.')
-    y = np.array(y) * np.array([_COEFFS[name] for name in measure_names])
-    dt = time[1] - time[0]
-    if not all(var_names[0] == names for names in var_names):
-        print(f'{progname}: not all files contain the same variables.')
-        sys.exit(1)
-    var_names = var_names[0]
-=======
     if len(X) > 0:
         dt = time[1] - time[0]
         y = np.array(y) * np.array([_COEFFS[name] for name in measure_names])
@@ -155,7 +146,6 @@ def load_data(
         var_names = var_names[0]
     else:
         dt = None
->>>>>>> Stashed changes
     return X, y, var_names, dt
 
 
