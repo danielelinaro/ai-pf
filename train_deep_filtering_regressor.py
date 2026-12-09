@@ -82,7 +82,7 @@ def load_h5_file(
                 break
     fid.close()
     if len(X) == 0:
-        raise Exception(f"No variable matches pattern '{var_name_pattern}'")
+        raise Exception('No variable matches patterns provided')
     idx = [var_names.index(_) for _ in sorted(var_names)]
     var_names = [var_names[i] for i in idx]
     X = np.vstack([X[i] for i in idx]).astype(dtype)
@@ -124,6 +124,7 @@ def load_data(
             D.glob('*.h5'),
         )
         meas = load_measures(D / measure_file, measure_names)
+        cnt = 0
         for fname in data_files:
             time, x, names, _ = load_h5_file(
                 fname,
@@ -135,6 +136,8 @@ def load_data(
             X.append(x)
             y.append(meas)
             var_names.append(names)
+            cnt += 1
+        logger.info(f'Loaded data from {cnt} files in {D}.')
     y = np.array(y) * np.array([_COEFFS[name] for name in measure_names])
     dt = time[1] - time[0]
     if not all(var_names[0] == names for names in var_names):
@@ -356,11 +359,22 @@ if __name__ == '__main__':
     cfg['num_channels'] = C
     cfg['input_length'] = L
     cfg['num_outputs'] = y.shape[1]
+    cfg['use_activation'] = True
+    cfg['negative_slope'] = 0.01
     model = DeepFilteringRegressor(
         device=device,
         dtype=dtype,
         **cfg,
     )
+    #model = MLP(
+    #    cfg['input_length'],
+    #    hidden_units=cfg['hidden_units'],
+    #    num_outputs=cfg['num_outputs'],
+    #    use_activation=cfg['use_activation'],
+    #    negative_slope=cfg['negative_slope'],
+    #    device=device,
+    #    dtype=dtype,
+    #)
     # save the configuration file
     config['model'] = cfg
     with open(expt_dir / 'config.json', 'w') as fid:

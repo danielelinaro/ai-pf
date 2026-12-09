@@ -22,25 +22,48 @@ datadirs=("001" "003" "004" "010" "012" "013" "014" "016" "022" "024"
 	  "240" "242" "246" "247" "248" "249" "250" "269")
 # configurations that appear for more than 0.2% of the time
 # but less than 0.5%
-datadirs=("084" "085" "090" "108" "136" "149" "160" "188" "206" "215"
-	  "216" "219" "233" "239" "243" "244" "256" "257" "262" "271"
-	  "277" "292" "293" "308" "340")
+#datadirs=("084" "085" "090" "108" "136" "149" "160" "188" "206" "215"
+#	  "216" "219" "233" "239" "243" "244" "256" "257" "262" "271"
+#	  "277" "292" "293" "308" "340")
 
-maxcores=25
+#datadirs=("001" "003" "004" "010" "012" "013" "014" "016" "022" "024"
+#	  "029" "030" "032" "034" "042" "045" "058" "059" "061" "063"
+#	  "095" "130" "137" "143" "146" "225" "227" "236" "237" "238"
+#	  "240" "242" "246" "247" "248" "249" "250" "269"
+#	  "084" "085" "090" "108" "136" "149" "160" "188" "206" "215"
+#	  "216" "219" "233" "239" "243" "244" "256" "257" "262" "271"
+#	  "277" "292" "293" "308" "340")
+
+maxcores=21
 
 ### DATASET
-tend=3600
+tend=10800
 ncores=0
-# values of tau to test (0.005 0.01 0.02 0.05 0.1 0.2) s
-# corresponding to the following cut-off frequencies:
-# (cut-off = 1 / (2 * pi * tau))
-# (31.831 15.915 7.958 3.183 1.592 0.796) Hz
+# cut-off = 1 / (2 * pi * tau)
+# TAU   CUT-OFF
+#==============
+# 0.005 31.8310
+# 0.01  15.9155
+# 0.015 10.6103
+# 0.02  7.9577
+# 0.03  5.3052
+# 0.04  3.9789
+# 0.05  3.1831
+# 0.1   1.5915
+# 0.2   0.7958
+#taus=(0.01 0.015 0.02 0.03 0.04 0.05 0.1 0.2)
 taus=(0.01 0.02 0.05)
+std=2
+train="yes"
 for tau in ${taus[@]} ; do
     for dir in ${datadirs[@]} ; do
 	datafile="${datadir}/${dir}/${fname}"
 	echo "Using TF's from ${datafile}..."
-	python3 filter_OU_inputs.py --suffix "tau_${tau}_test" --tend $tend --tau $tau \
+	suffix="tau_${tau}_std_${std}"
+	if [ "$train" = "no" ] ; then
+	    suffix="${suffix}_test"
+	fi
+	python3 filter_OU_inputs.py --suffix $suffix --tend $tend --tau $tau \
 		--data-file $datafile $config >${datadir}/${dir}/data.log 2>&1 &
 	sleep 1
 	let ncores=ncores+1
