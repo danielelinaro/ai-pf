@@ -118,7 +118,7 @@ def run_welch(x, dt, window, onesided=True):
 
 
 def usage(progname, exit_code=None):
-    print(f'usage: {progname} [-h | --help] [--data-file <fname>] [--tau <value>]')
+    print(f'usage: {progname} [-h | --help] [--data-file <fname>] [--tau <value>] [--std <value>]')
     prefix = '       ' + ' ' * (len(progname)+1)
     print(prefix + '[-o | --outfile <value>] [-s | --suffix <value>]')
     print(prefix + '[-f | --force] [--dB <10|20>] [--tend <value>] config_file')
@@ -138,6 +138,7 @@ if __name__ == '__main__':
     suffix = 'noisy_traces'
     tend = None
     tau = None
+    stddev = None
     dB = 20
 
     i = 1
@@ -166,6 +167,12 @@ if __name__ == '__main__':
             tau = float(sys.argv[i])
             if tau <= 0:
                 print(f'{progname}: tau must be > 0')
+                sys.exit(1)
+        elif arg == '--std':
+            i += 1
+            stddev = float(sys.argv[i])
+            if stddev <= 0:
+                print(f'{progname}: stddev must be > 0')
                 sys.exit(1)
         elif arg in ('-f', '--force'):
             force = True
@@ -330,11 +337,7 @@ if __name__ == '__main__':
                     alpha[i] = inp['alpha']
                 except:
                     alpha[i] = 1 / inp['tau']
-            if 'c' in inp:
-                c[i] = inp['c']
-            elif 'stddev' in inp:
-                c[i] = inp['stddev'] * np.sqrt(2 * alpha[i])
-            elif 'stddev_percent' in inp:
+            if stddev is not None or 'stddev_percent' in inp:
                 name = re.sub('^[A-Z]+_', '', input_names[i])
                 keys = [_ for _ in PF['loads'] if name in _]
                 if len(keys) == 0:
@@ -343,9 +346,15 @@ if __name__ == '__main__':
                 if len(keys) > 1:
                     print(f"More than one load matches '{name}' at power flow.")
                     sys.exit(1)
-                sigma = inp['stddev_percent'] / 100 * PF['loads'][keys[0]]['P']
+                s = stddev if stddev is not None else inp['stddev_percent']
+                sigma = s / 100 * PF['loads'][keys[0]]['P']
                 print("Standard deviation for input '{}': {:.2f} MW".format(inp['name'], sigma))
                 c[i] = sigma * np.sqrt(2 * alpha[i])
+            else:
+                if 'c' in inp:
+                    c[i] = inp['c']
+                elif 'stddev' in inp:
+                    c[i] = inp['stddev'] * np.sqrt(2 * alpha[i])
             if 'seed' in inp:
                 OU_seeds[i] = inp['seed']
 
