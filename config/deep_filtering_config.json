@@ -47,6 +47,6 @@
     },
     "batch_size": 64,
     "n_epochs": 300,
-    "patience": 30,
+    "patience": 50,
     "loss_fun": "MSE"
 }

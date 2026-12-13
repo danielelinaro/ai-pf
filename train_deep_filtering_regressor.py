@@ -238,7 +238,9 @@ def regression_metrics(y_true, y_pred, multioutput='raw_values'):
 progname = Path(sys.argv[0]).name
 
 def usage(exit_code=None):
-    print(f'usage: {progname} [-h | --help] [--max-cores <value>] [-o | --outdir <dir>] config_file')
+    prefix = 'usage: {}'.format(progname)
+    print('{} [-h | --help] [--max-cores <value>] [--compare-lm]'.format(prefix))
+    print('{} [--mlp-only] [-o | --outdir <dir>] config_file'.format(' ' * len(prefix)))
     if exit_code is not None:
         sys.exit(exit_code)
 
@@ -248,7 +250,9 @@ if __name__ == '__main__':
     # default values
     max_cores = None
     out_dir = 'experiments/deep_filtering'
-     
+    mlp_only = False
+    compare_lm = False
+
     n_args = len(sys.argv)
     i = 1
     while i < n_args:
@@ -264,6 +268,10 @@ if __name__ == '__main__':
             if max_cores <= 0:
                 print(f'{progname}: max number of cores must be > 0.')
                 sys.exit(1)
+        elif arg == '--mlp-only':
+            mlp_only = True
+        elif arg == '--compare-lm':
+            compare_lm = True
         elif arg.startswith('-'):
             print(f"{progname}: unknown option '{arg}.'")
             sys.exit(1)
@@ -346,37 +354,46 @@ if __name__ == '__main__':
     if scale_target:
         joblib.dump(scalers['y'], expt_dir / 'y_scaler.joblib')
 
-    # default configuration: 'shallow' model from original paper
-    cfg = dict(
-        deep_filtering._PAPER_CONFIGS['shallow'],
-        pool_size=4,
-        stride=1,
-        padding=0,
+    mlp_head_cfg = dict(
+        hidden_units=config['model']['hidden_units'],
+        num_outputs=y.shape[1],
+        use_activation=True,
+        negative_slope=0.01,
     )
-    # override any parameter of default configuration with those
-    # provided in the configuration file
-    cfg.update(config['model'])
-    # set number of channels, input length and number of outputs
-    # last as they depend on the data
-    cfg['num_channels'] = C
-    cfg['input_length'] = L
-    cfg['num_outputs'] = y.shape[1]
-    cfg['use_activation'] = True
-    cfg['negative_slope'] = 0.01
-    model = DeepFilteringRegressor(
-        device=device,
-        dtype=dtype,
-        **cfg,
-    )
-    #model = MLP(
-    #    cfg['input_length'],
-    #    hidden_units=cfg['hidden_units'],
-    #    num_outputs=cfg['num_outputs'],
-    #    use_activation=cfg['use_activation'],
-    #    negative_slope=cfg['negative_slope'],
-    #    device=device,
-    #    dtype=dtype,
-    #)
+    if not mlp_only:
+        # default configuration: 'shallow' model from original paper
+        cfg = dict(
+            deep_filtering._PAPER_CONFIGS['shallow'],
+            pool_size=4,
+            stride=1,
+            padding=0,
+        )
+        # override any parameter of default configuration with those
+        # provided in the configuration file
+        cfg.update(config['model'])
+        # add the parameters of the MLP head
+        cfg.update(mlp_head_cfg)
+        # set the input length and number of channels
+        # last as they depend on the data
+        cfg['input_length'] = L
+        cfg['num_channels'] = C
+        model = DeepFilteringRegressor(
+            device=device,
+            dtype=dtype,
+            **cfg,
+        )
+    else:
+        cfg = mlp_head_cfg.copy()
+        cfg['input_length'] = L * C
+        model = MLP(
+            cfg['input_length'],
+            hidden_units=cfg['hidden_units'],
+            num_outputs=cfg['num_outputs'],
+            use_activation=cfg['use_activation'],
+            negative_slope=cfg['negative_slope'],
+            device=device,
+            dtype=dtype,
+        )
     # save the configuration file
     config['model'] = cfg
     with open(expt_dir / 'config.json', 'w') as fid:
@@ -483,7 +500,7 @@ if __name__ == '__main__':
     # Reload the best model, i.e., the one with the lowest validation loss.
     # This call here is not strictly necessary, since `train_model` loads
     # the state dictionary of the best checkpoint at the end of the training procedure.
-    best_model, ckpt = load_checkpoint(checkpoint_path, device=device)
+    best_model, ckpt = load_checkpoint(checkpoint_path, model=model, device=device)
 
     # Compute the test set loss in normalized units, for comparison with the
     # validation set loss computed during training
@@ -508,35 +525,39 @@ if __name__ == '__main__':
     with open(expt_dir / 'metrics.json', 'w') as fid:
         fid.write(df.to_json(indent=4))
 
-    # Fit a linear model and compute its test set loss in normalized units
-    y_test_lm, y_test_lm_pred, lm = train_predict_linear_model(data_loaders)
-    if loss_fun_name == 'meanabsoluterelativeerror':
-        loss_lm = np.mean((y_test_lm - y_test_lm_pred).abs() / y_test_lm.abs())
-    elif loss_fun_name == 'mse':
-        loss_lm = np.mean((y_test_lm - y_test_lm_pred) ** 2)
-    elif loss_fun_name in ('mae', 'l1'):
-        loss_lm = np.mean((y_test_lm - y_test_lm_pred).abs())
+    if compare_lm:
+        logger.info('Fitting a linear model to the data')
+        # Fit a linear model and compute its test set loss in normalized units
+        y_test_lm, y_test_lm_pred, lm = train_predict_linear_model(data_loaders)
+        if loss_fun_name == 'meanabsoluterelativeerror':
+            loss_lm = np.mean((y_test_lm - y_test_lm_pred).abs() / y_test_lm.abs())
+        elif loss_fun_name == 'mse':
+            loss_lm = np.mean((y_test_lm - y_test_lm_pred) ** 2)
+        elif loss_fun_name in ('mae', 'l1'):
+            loss_lm = np.mean((y_test_lm - y_test_lm_pred).abs())
+        else:
+            print("{}: unknown loss function '{}'.".format(progname, config['loss_fun']))
+            sys.exit(1)
+        logger.info(f'Test set loss of linear model: {loss_lm:g}')
+
+        # Compute metrics on the test set in real units for the linear model
+        if 'y' in scalers:
+            y_test_lm = scalers['y'].inverse_transform(y_test_lm)
+            y_test_lm_pred = scalers['y'].inverse_transform(y_test_lm_pred)
+        y_test_lm /= coeffs
+        y_test_lm_pred /= coeffs
+        assert np.allclose(np.sort(y_test_lm.squeeze()), np.sort(y_test.squeeze()))
+        metrics_lm = regression_metrics(y_test_lm, y_test_lm_pred)
+        df_lm = pd.DataFrame(metrics_lm, index=measure_names).T
+        with open(expt_dir / 'metrics_lm.json', 'w') as fid:
+            fid.write(df_lm.to_json(indent=4))
+
+        df_all = pd.concat([df, df_lm], keys=['CNN', 'LM'], names=['model', 'metric'])
+        logger.info(str(df_all))
+        with open(expt_dir / 'metrics_all.json', 'w') as fid:
+            fid.write(df_all.to_json(indent=4))
     else:
-        print("{}: unknown loss function '{}'.".format(progname, config['loss_fun']))
-        sys.exit(1)
-    logger.info(f'Test set loss of linear model: {loss_lm:g}')
-
-    # Compute metrics on the test set in real units for the linear model
-    if 'y' in scalers:
-        y_test_lm = scalers['y'].inverse_transform(y_test_lm)
-        y_test_lm_pred = scalers['y'].inverse_transform(y_test_lm_pred)
-    y_test_lm /= coeffs
-    y_test_lm_pred /= coeffs
-    assert np.allclose(np.sort(y_test_lm.squeeze()), np.sort(y_test.squeeze()))
-    metrics_lm = regression_metrics(y_test_lm, y_test_lm_pred)
-    df_lm = pd.DataFrame(metrics_lm, index=measure_names).T
-    with open(expt_dir / 'metrics_lm.json', 'w') as fid:
-        fid.write(df_lm.to_json(indent=4))
-
-    df_all = pd.concat([df, df_lm], keys=['CNN', 'LM'], names=['model', 'metric'])
-    logger.info(str(df_all))
-    with open(expt_dir / 'metrics_all.json', 'w') as fid:
-        fid.write(df_all.to_json(indent=4))
+        logger.info('Not fitting a linear model to the data.')
 
     fig, ax = plt.subplots(1, n_outputs, figsize=(3 * n_outputs, 2.5), layout='constrained')
     if n_outputs == 1:
