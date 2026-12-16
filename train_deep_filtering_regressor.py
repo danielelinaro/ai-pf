@@ -53,34 +53,33 @@ def load_h5_file(
         var_name_skip_patterns = []
     if max_n_vars is not None and max_n_vars <= 0:
         raise ValueError('max_n_vars must be > 0')
-    fid = tables.open_file(fname, 'r')
-    parameters = fid.root.parameters.read()
-    time = fid.root.time.read()
-    dt = time[1] - time[0]
-    if stop_time is not None:
-        # how many blocks to load
-        start = 0
-        stop = int(np.ceil(stop_time / time[-1]))
-        # max number of samples
-        n_samples = int(np.ceil(stop_time / dt)) + 1
-    else:
-        start = stop = n_samples = None
-    var_names, X = [], []
-    for child in fid.root:
-        if (child.name not in ('time', 'parameters') and
-            any(re.match(pattern, child.name) is not None for pattern in var_name_patterns) and
-            all(re.search(pattern, child.name) is None for pattern in var_name_skip_patterns)):
-            var_names.append(child.name)
-            x = child.read(start, stop)
-            # check shape of x to make sure that we flatten appropriately
-            order = 'C' if x.shape[0] < x.shape[1] else 'F'
-            if n_samples is not None:
-                X.append(x.flatten(order)[:n_samples])
-            else:
-                X.append(x.flatten(order))
-            if max_n_vars is not None and len(X) == max_n_vars:
-                break
-    fid.close()
+    with tables.open_file(fname, 'r') as fid:
+        parameters = fid.root.parameters.read()
+        time = fid.root.time.read()
+        dt = time[1] - time[0]
+        if stop_time is not None:
+            # how many blocks to load
+            start = 0
+            stop = int(np.ceil(stop_time / time[-1]))
+            # max number of samples
+            n_samples = int(np.ceil(stop_time / dt)) + 1
+        else:
+            start = stop = n_samples = None
+        var_names, X = [], []
+        for child in fid.root:
+            if (child.name not in ('time', 'parameters') and
+                any(re.match(pattern, child.name) is not None for pattern in var_name_patterns) and
+                all(re.search(pattern, child.name) is None for pattern in var_name_skip_patterns)):
+                var_names.append(child.name)
+                x = child.read(start, stop)
+                # check shape of x to make sure that we flatten appropriately
+                order = 'C' if x.shape[0] < x.shape[1] else 'F'
+                if n_samples is not None:
+                    X.append(x.flatten(order)[:n_samples])
+                else:
+                    X.append(x.flatten(order))
+                if max_n_vars is not None and len(X) == max_n_vars:
+                    break
     if len(X) == 0:
         raise Exception('No variable matches patterns provided')
     idx = [var_names.index(_) for _ in sorted(var_names)]
