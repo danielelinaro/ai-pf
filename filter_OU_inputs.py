@@ -15,7 +15,7 @@ from time import time as TIME
 import numpy as np
 from scipy.signal import welch
 from numpy.random import RandomState, SeedSequence, MT19937
-from pfcommon import OU_2, combine_output_spectra
+from pfcommon import OU, combine_output_spectra
 import tables
 from tqdm import tqdm
 iter_fun = lambda it: tqdm(it, ascii=True, ncols=70)
@@ -137,9 +137,9 @@ if __name__ == '__main__':
     outfile = None
     suffix = 'noisy_traces'
     tend = None
-    tau = None
-    stddev = None
-    dB = 20
+    ac_time_const = np.nan
+    stddev = np.nan
+    dB = 10
 
     i = 1
     N_args = len(sys.argv)
@@ -164,8 +164,8 @@ if __name__ == '__main__':
                 sys.exit(1)
         elif arg == '--tau':
             i += 1
-            tau = float(sys.argv[i])
-            if tau <= 0:
+            ac_time_const = float(sys.argv[i])
+            if ac_time_const <= 0:
                 print(f'{progname}: tau must be > 0')
                 sys.exit(1)
         elif arg == '--std':
@@ -292,6 +292,7 @@ if __name__ == '__main__':
 
     all_input_names = data['input_loads'].tolist()
     if all_input_names is not None:
+        raise NotImplementedError('Need to fix the parameters of the OU processes')
         # these are the loads for which individual TFs were computed by compute_spectra.py:
         # they are NOT necessarily all the loads that are present in the power network
         # these are the loads that should be stochastic in this simulation: this must be
@@ -319,11 +320,8 @@ if __name__ == '__main__':
         N_inputs = len(input_names)
         inputs_idx = np.array([all_input_names.index(name) for name in input_names])
         mu = np.zeros(N_inputs)
-        c = np.nan + np.zeros(N_inputs)
-        if tau is None:
-            alpha = np.nan + np.zeros(N_inputs)
-        else:
-            alpha = 1 / tau + np.zeros(N_inputs)
+        sigma = stddev + np.zeros(N_inputs)
+        tau = ac_time_const + np.zeros(N_inputs)
         OU_seeds = rs.randint(0, 100000, size=N_inputs)
         for i, inp in enumerate(inputs):
             if 'mu' in inp:
@@ -332,12 +330,12 @@ if __name__ == '__main__':
                 mu[i] = inp['mean']
             if mu[i] != 0:
                 warnings.warn(f'Setting the mean of OU input #{i} to {mu[i]} (which is != 0).')
-            if tau is None:
+            if np.isnan(ac_time_const):
                 try:
-                    alpha[i] = inp['alpha']
+                    tau[i] = inp['tau']
                 except:
-                    alpha[i] = 1 / inp['tau']
-            if stddev is not None or 'stddev_percent' in inp:
+                    tau[i] = 1 / inp['alpha']
+            if not np.isnan(stddev) or 'stddev_percent' in inp:
                 name = re.sub('^[A-Z]+_', '', input_names[i])
                 keys = [_ for _ in PF['loads'] if name in _]
                 if len(keys) == 0:
@@ -346,23 +344,30 @@ if __name__ == '__main__':
                 if len(keys) > 1:
                     print(f"More than one load matches '{name}' at power flow.")
                     sys.exit(1)
-                s = stddev if stddev is not None else inp['stddev_percent']
-                sigma = s / 100 * PF['loads'][keys[0]]['P']
-                print("Standard deviation for input '{}': {:.2f} MW".format(inp['name'], sigma))
-                c[i] = sigma * np.sqrt(2 * alpha[i])
+                s = stddev if not np.isnan(stddev) else inp['stddev_percent']
+                sigma[i] = s / 100 * PF['loads'][keys[0]]['P']
             else:
-                if 'c' in inp:
-                    c[i] = inp['c']
-                elif 'stddev' in inp:
-                    c[i] = inp['stddev'] * np.sqrt(2 * alpha[i])
+                try:
+                    sigma[i] = inp['sigma']
+                except:
+                    sigma[i] = inp['c'] / np.sqrt(2 / tau[i])
+            alpha = 1 / tau
+            c = sigma * np.sqrt(2 * alpha)
+            print("Standard deviation for input '{}': {:.2f} MW".format(inp['name'], sigma[i]))
             if 'seed' in inp:
                 OU_seeds[i] = inp['seed']
 
     print('Building the OU stimuli...')
     U = np.zeros((N_inputs, N_samples))
     for i in iter_fun(range(N_inputs)):
-        U[i] = OU_2(dt, alpha[i], mu[i], c[i], N_samples, random_state=OU_seeds[i])
-            
+        U[i] = OU(dt, mu[i], sigma[i], tau[i], N_samples, random_state=OU_seeds[i])
+    start = int(10 * tau.max() / dt)
+    print(
+        'Max difference between expected and measured standard deviation of the OU process(es): {:.3f}%.'.format(
+            np.max(np.abs(sigma - U[:, start:].std(axis=1)) / sigma) * 100
+        )
+    )
+
     print('(Vector) fitting the TFs...')
     J, K = np.ix_(inputs_idx, vars_idx)
     F = data['F']
@@ -409,6 +414,74 @@ if __name__ == '__main__':
     else:
         OUT_multi = None
     
+    block_dur = config['block_dur']
+    N_samples_per_block = round(block_dur / dt)
+    N_blocks = N_samples // N_samples_per_block
+
+    skip_keys = 'Ptot', 'Qtot'
+    inertia = [SM_info[k]['h'] for k in PF['SMs'] if k not in skip_keys]
+    S = [SM_info[k]['S'] for k in PF['SMs'] if k not in skip_keys]
+    generator_IDs = [k for k in PF['SMs'] if k not in skip_keys]
+    N_generators = len(generator_IDs)
+
+    sys.stdout.write('Saving data to {}... '.format(outfile.name))
+    sys.stdout.flush()
+    t0 = TIME()
+    compression_filter = tables.Filters(complib='zlib', complevel=5)
+    maxlen = lambda arr: max(len(_) for _ in arr)
+    var_len = 2 ** int(np.ceil(np.log2(max(maxlen(var_names), maxlen(input_names)))))
+    class Parameters (tables.IsDescription):
+        F0             = tables.Float64Col()
+        srate          = tables.Float64Col()
+        tend           = tables.Float64Col()
+        mu             = tables.Float64Col(shape=(N_inputs,))
+        sigma          = tables.Float64Col(shape=(N_inputs,))
+        tau            = tables.Float64Col(shape=(N_inputs,))
+        alpha          = tables.Float64Col(shape=(N_inputs,))
+        c              = tables.Float64Col(shape=(N_inputs,))
+        inertia        = tables.Float64Col(shape=(N_generators,))
+        S              = tables.Float64Col(shape=(N_generators,))
+        seed           = tables.Int64Col()
+        OU_seeds       = tables.Int64Col(shape=(N_inputs,))
+        generator_IDs  = tables.StringCol(128, shape=(N_generators,))
+        var_names_file = tables.StringCol(128, shape=(1,))
+        var_names      = tables.StringCol(var_len, shape=(N_vars,))
+        load_names     = tables.StringCol(var_len, shape=(N_inputs,))
+
+    with tables.open_file(outfile, 'w', filters=compression_filter) as fid:
+        root = fid.root
+        tbl = fid.create_table(root, 'parameters', Parameters, 'parameters')
+        params = tbl.row
+        params['F0']             = 50.
+        params['srate']          = srate
+        params['mu']             = mu
+        params['sigma']          = sigma
+        params['tau']            = tau
+        params['alpha']          = alpha
+        params['c']              = c
+        params['tend']           = tend
+        params['inertia']        = inertia
+        params['S']              = S
+        params['seed']           = seed
+        params['OU_seeds']       = OU_seeds
+        params['generator_IDs']  = generator_IDs
+        params['var_names_file'] = [vars_to_save_file] if vars_to_save_file is not None else ['N/A']
+        params['var_names']      = var_names
+        params['load_names']     = input_names
+        params.append()
+        tbl.flush()
+        fid.create_array(root, 'time', np.arange(N_samples_per_block) * dt)
+        for var_name, y in zip(var_names, Y):
+            fid.create_array(
+                root,
+                var_name.replace('-','_').replace('.','_'),
+                y[:N_blocks * N_samples_per_block].reshape(-1, N_samples_per_block),
+            )
+
+    print('done in {:.1f} sec.'.format(TIME() - t0))
+
+    sys.exit(0)
+
     print('Plotting the results...')
     import seaborn as sns
     import matplotlib
@@ -488,72 +561,3 @@ if __name__ == '__main__':
     fig.tight_layout()
     plt.savefig(outfile.parent / (outfile.stem + '.pdf'))
 
-    block_dur = config['block_dur']
-    N_samples_per_block = round(block_dur / dt)
-    N_blocks = N_samples // N_samples_per_block
-
-    skip_keys = 'Ptot', 'Qtot'
-    inertia = [SM_info[k]['h'] for k in PF['SMs'] if k not in skip_keys]
-    S = [SM_info[k]['S'] for k in PF['SMs'] if k not in skip_keys]
-    generator_IDs = [k for k in PF['SMs'] if k not in skip_keys]
-    N_generators = len(generator_IDs)
-
-    sys.stdout.write('Saving data to {}... '.format(outfile.name))
-    sys.stdout.flush()
-    t0 = TIME()
-    compression_filter = tables.Filters(complib='zlib', complevel=5)
-    fid = tables.open_file(outfile, 'w', filters=compression_filter)
-
-    maxlen = lambda arr: max(len(_) for _ in arr)
-    var_len = 2 ** np.ceil(np.log2(max(maxlen(var_names), maxlen(input_names)))).astype(int)
-    class Parameters (tables.IsDescription):
-        F0             = tables.Float64Col()
-        srate          = tables.Float64Col()
-        tend           = tables.Float64Col()
-        alpha          = tables.Float64Col(shape=(N_inputs,))
-        mu             = tables.Float64Col(shape=(N_inputs,))
-        c              = tables.Float64Col(shape=(N_inputs,))
-        inertia        = tables.Float64Col(shape=(N_generators,))
-        S              = tables.Float64Col(shape=(N_generators,))
-        seed           = tables.Int64Col()
-        OU_seeds       = tables.Int64Col(shape=(N_inputs,))
-        generator_IDs  = tables.StringCol(128, shape=(N_generators,))
-        var_names_file = tables.StringCol(128, shape=(1,))
-        var_names      = tables.StringCol(var_len, shape=(N_vars,))
-        load_names     = tables.StringCol(var_len, shape=(N_inputs,))
-
-    tbl = fid.create_table(fid.root, 'parameters', Parameters, 'parameters')
-    params = tbl.row
-    params['F0']             = 50.
-    params['srate']          = srate
-    params['alpha']          = alpha
-    params['mu']             = mu
-    params['c']              = c
-    params['tend']           = tend
-    params['inertia']        = inertia
-    params['S']              = S
-    params['seed']           = seed
-    params['OU_seeds']       = OU_seeds
-    params['generator_IDs']  = generator_IDs
-    params['var_names_file'] = [vars_to_save_file] if vars_to_save_file is not None else ['N/A']
-    params['var_names']      = var_names
-    params['load_names']     = input_names
-    params.append()
-    tbl.flush()
-
-    fid.create_array(
-        fid.root,
-        'time',
-        np.arange(N_samples_per_block) * dt,
-    )
-
-    for var_name, y in zip(var_names, Y):
-        fid.create_array(
-            fid.root,
-            var_name.replace('-','_').replace('.','_'),
-            y[:N_blocks * N_samples_per_block].reshape(-1, N_samples_per_block),
-        )
-
-    fid.close()
-
-    print('done in {:.1f} sec.'.format(TIME() - t0))
