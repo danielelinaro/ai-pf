@@ -1,5 +1,5 @@
 {
-    "data_dir": "data/Sardinia/SM_configs_from_data/stoch_loads_no_GFM/001",
+    "data_dir": "data/Sardinia/SM_configs_from_data/stoch_loads_no_GFM/004",
     "inputs": [
 	{
 	    "site": "MIMC_I",
@@ -67,6 +67,6 @@
         "Grid-CHECDI-CHECDI1501________SUBNET__-CHECDI1501A3______BUS_____.ElmTerm": ["ur"],
         "Grid-CODCTI-CODCTI0201________SUBNET__-CODCTI0201A1______BUS_____.ElmTerm": ["ur"]
     },
-    "tend": 1800,
-    "dt": 1e-2
+    "tend": 600,
+    "dt": 1e-3
 }

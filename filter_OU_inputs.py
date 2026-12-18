@@ -353,7 +353,7 @@ if __name__ == '__main__':
                     sigma[i] = inp['c'] / np.sqrt(2 / tau[i])
             alpha = 1 / tau
             c = sigma * np.sqrt(2 * alpha)
-            print("Standard deviation for input '{}': {:.2f} MW".format(inp['name'], sigma[i]))
+            print("Standard deviation for input '{}': {:g} MW".format(inp['name'], sigma[i]))
             if 'seed' in inp:
                 OU_seeds[i] = inp['seed']
 

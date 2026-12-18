@@ -1,0 +1,14 @@
+{
+    "input_loads": [
+	{
+	    "name": "BUF_MIMC_I2201TR1",
+	    "stddev_percent_": 5,
+	    "sigma": 2.195,
+	    "tau": 20e-3
+	}
+    ],
+    "vars_to_save": "var_names_41920.json",
+    "tend": 600,
+    "dt": 1e-3,
+    "block_dur": 300
+}

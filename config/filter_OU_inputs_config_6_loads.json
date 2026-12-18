@@ -38,7 +38,7 @@
 	}
     ],
     "vars_to_save": "var_names_41920.json",
-    "tend": 300,
+    "tend": 600,
     "dt": 1e-3,
     "block_dur": 300
 }
